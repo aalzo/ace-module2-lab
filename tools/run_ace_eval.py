@@ -156,19 +156,23 @@ def evaluate_ace_repo(
         gate_timings_ms.append(ms)
         l1_checks.append({"check": f"py_compile {sp.name}", "passed": ok, "ms": ms, "error": err_msg})
 
-    if not skip_npm and (repo_dir / "node_modules").is_dir():
-        rc_b, out_b, ms_b = _run_timed(["npm", "run", "build:server"], cwd=repo_dir, timeout=180)
-        gate_timings_ms.append(ms_b)
-        l1_checks.append({"check": "npm run build:server", "passed": rc_b == 0, "exit_code": rc_b, "ms": ms_b})
-        rc_t, out_t, ms_t = _run_timed(["npm", "run", "test:server"], cwd=repo_dir, timeout=180)
-        gate_timings_ms.append(ms_t)
-        l1_checks.append({"check": "npm run test:server", "passed": rc_t == 0, "exit_code": rc_t, "ms": ms_t})
-    else:
+    if skip_npm:
         l1_checks.append({
-            "check": "npm build/test skipped (offline/no node_modules)",
-            "passed": True,
+            "check": "npm build/test skipped (--skip-npm)",
+            "passed": False,
             "skipped": True,
         })
+    elif not (repo_dir / "node_modules").is_dir():
+        l1_checks.append({
+            "check": "npm build/test failed (node_modules missing)",
+            "passed": False,
+            "skipped": True,
+        })
+    else:
+        rc_b, out_b, ms_b = _run_timed(["npm", "run", "build:server"], cwd=repo_dir, timeout=180)
+        l1_checks.append({"check": "npm run build:server", "passed": rc_b == 0, "exit_code": rc_b, "ms": ms_b})
+        rc_t, out_t, ms_t = _run_timed(["npm", "run", "test:server"], cwd=repo_dir, timeout=180)
+        l1_checks.append({"check": "npm run test:server", "passed": rc_t == 0, "exit_code": rc_t, "ms": ms_t})
     l1_passed = all(c["passed"] for c in l1_checks)
 
     # --- L2: Contract & Parameterized SQL ---
