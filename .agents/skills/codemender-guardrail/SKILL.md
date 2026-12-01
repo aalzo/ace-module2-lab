@@ -114,6 +114,14 @@ extra context (`CM_FIX_CONTEXT_EXTRA="..."`). If it still fails, report the
 finding to your lead as `needs-human` with the evidence paths; do not hand-write
 a security fix from scratch without saying so in the PR.
 
+## Testing the guardrail itself
+
+`bash .agents/skills/codemender-guardrail/tests/test_gate_fail_closed.sh` runs the
+gate against a fake `cm` (no network): complete scans give BLOCK/PASS, while
+truncated (exit 50, even when cm prints "No vulnerabilities found!"), refused,
+malformed or empty scans give `gate=ERROR` (exit 4). Run it after any change to
+the scripts.
+
 ## Hand-off and pull request
 
 1. Commit on `factory/cm-fix-<id>` with a sign-off (`git commit -s`), message

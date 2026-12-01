@@ -142,8 +142,10 @@ cmd_scan() {
   local t0=$SECONDS
   cm_caps
   mapfile -t FF < <(find_flags)
-  log "cm find $path -y ${FF[*]} (uploads $path to CodeMender; several minutes is normal)"
-  cmx find "$path" -y "${FF[@]}" 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
+  # --bypass-warning: cm >= 0.23's server agent calls run_command during find too; without the acknowledgement
+  # cm refuses the tool call in a non-interactive shell and the scan exits 2 (see issue #6).
+  log "cm find $path -y --bypass-warning ${FF[*]} (uploads $path to CodeMender; several minutes is normal)"
+  cmx --bypass-warning find "$path" -y "${FF[@]}" 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
   local find_rc=${PIPESTATUS[0]}
   log "cm find finished in $((SECONDS - t0))s (exit $find_rc)"
   if grep -qiE 'must be coordinated|allowlist' "$CM_RUN_DIR/find.cm.log"; then
@@ -217,7 +219,7 @@ cmd_fix() {
     local t0=$SECONDS
     mapfile -t XF < <(fix_flags)
     log "cm fix $FID -y --bypass-warning ${XF[*]} (with repo-invariant context)"
-    cmx fix "$FID" -y --bypass-warning "${XF[@]}" -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
+    cmx --bypass-warning fix "$FID" -y "${XF[@]}" -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
     python3 .github/scripts/extract_cm_diff.py "$CM_RUN_DIR/fix-$FID.cm.log" > "$CM_RUN_DIR/fix-$FID.patch" || true
     # cm 0.2.0 prints scan-path-relative diffs; cm >= 0.23 may print repo-root-relative ones. Try both.
     if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
