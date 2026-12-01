@@ -90,18 +90,29 @@ cmd_scan() {
   local t0=$SECONDS
   log "cm find $path -y (uploads $path to CodeMender; several minutes is normal)"
   cm find "$path" -y 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
-  log "cm find finished in $((SECONDS - t0))s"
+  local find_rc=${PIPESTATUS[0]}
+  log "cm find finished in $((SECONDS - t0))s (exit $find_rc)"
+  if grep -qiE 'must be coordinated|allowlist' "$CM_RUN_DIR/find.cm.log"; then
+    log "ACTION NEEDED: project ${GOOGLE_CLOUD_PROJECT:-?} is not enabled for the CodeMender preview (StartSession refused)."
+    log "Ask the PO to complete CodeMender onboarding/activation for this project, then re-run scan."
+  fi
   cm report -f json > "$CM_RUN_DIR/cm-security-report.json" 2> "$CM_RUN_DIR/cm-report.err" || true
   : > "$CM_RUN_DIR/triage.outputs"; : > "$CM_RUN_DIR/triage.md"
   GITHUB_OUTPUT="$CM_RUN_DIR/triage.outputs" GITHUB_STEP_SUMMARY="$CM_RUN_DIR/triage.md" CM_FIX_LIMIT=50 \
     python3 .github/scripts/cm_triage.py "$CM_RUN_DIR/cm-security-report.json" | tee "$CM_RUN_DIR/triage.txt"
-  python3 - "$CM_RUN_DIR" "$CM_FOCUS" "$CM_FIX_LIMIT" "$((SECONDS - t0))" <<'PY'
+  python3 - "$CM_RUN_DIR" "$CM_FOCUS" "$CM_FIX_LIMIT" "$((SECONDS - t0))" "$find_rc" <<'PY'
 import json, os, re, sys
 sys.path.insert(0, ".github/scripts")
 import cm_triage as t
-run, focus, limit, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+run, focus, limit, secs, find_rc = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 raw = open(os.path.join(run, "cm-security-report.json"), encoding="utf-8", errors="replace").read()
 findings = t.extract_findings(raw)
+# Fail closed: a scan that errored, or a report that is missing / null / not JSON, is no evidence of safety.
+report_ok = False
+try:
+    report_ok = isinstance(json.loads(raw.strip() or "null"), (list, dict))
+except ValueError:
+    report_ok = bool(findings)
 def g(f, *k): return str(t._get(f, *k, default=""))
 def conf(f):
     try: return int(t._get(f, "Confidence", "confidence", default=0) or 0)
@@ -120,7 +131,8 @@ out = {
     "run_id": os.environ.get("CM_RUN_ID"), "scan_path": os.environ.get("SCAN_PATH"), "scan_seconds": secs,
     "total": len(findings), "counts": counts,
     "high_critical": sum(1 for f in findings if t.severity_of(f) in t.BLOCKING),
-    "gate": "BLOCK" if blocking else "PASS", "focus": focus,
+    "gate": "ERROR" if (find_rc != 0 or not report_ok) else ("BLOCK" if blocking else "PASS"), "focus": focus,
+    "find_exit": find_rc, "report_ok": report_ok,
     "findings": [{"id": g(f, "FindingID", "finding_id", "id"), "severity": t.severity_of(f),
                   "title": g(f, "Title", "title"), "file": g(f, "FilePath", "file_path", "file"),
                   "confidence": conf(f)} for f in sorted(findings, key=lambda f: (t.RANK.get(t.severity_of(f), 0), conf(f)), reverse=True)],
@@ -131,6 +143,9 @@ open(os.path.join(run, "gate.txt"), "w").write(out["gate"] + "\n")
 print(f"gate={out['gate']} total={out['total']} high_critical={out['high_critical']} selected={' '.join(out['selected']) or '(none)'}")
 for f in out["findings"][:10]:
     print(f"  {f['severity']:<8} {f['file']:<28} {f['id'][:12]}  {f['title'][:70]}")
+if out["gate"] == "ERROR":
+    print(f"gate=ERROR: scan did not complete (cm find exit {find_rc}, report_ok={report_ok}) - failing closed: no scan, no deploy.")
+    sys.exit(4)
 PY
 }
 

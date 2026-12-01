@@ -39,7 +39,8 @@ export CM_RUN_ID="${CM_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 $S/cm_guardrail.sh preflight
 
 # 2. Gate: `cm find routes -y` -> `cm report -f json` -> .github/scripts/cm_triage.py
-#    Produces cm-security-report.json, triage.json and gate.txt (BLOCK|PASS).
+#    Produces cm-security-report.json, triage.json and gate.txt (BLOCK|PASS|ERROR).
+#    ERROR (scan failed or report missing/malformed) fails closed with exit 4.
 $S/cm_guardrail.sh scan
 
 # 3. Fix the selected finding(s): `cm fix <FID> -y --bypass-warning -c <context>`
@@ -56,6 +57,11 @@ $S/verify_fix.sh                  # writes verify.json + verify.md, exit 0 only 
 Step 1 failing with an activation message means the project has no CodeMender
 agent yet: stop and report the one-time activation link to your lead
 (`https://console.cloud.google.com/agent-platform/agents/codemender/activate?location=global&project=<GOOGLE_CLOUD_PROJECT>`).
+`cm init --verify` does not contact the service, so the first real access check
+is `cm find`: if it fails with "Access to the CodeMender preview release must be
+coordinated", the project is not enabled for the CodeMender preview. The scan
+then ends with `gate=ERROR` (exit 4): report it to your lead as a blocker for the
+PO; never treat an errored scan as a pass.
 
 ## Making the fix pass verification
 
