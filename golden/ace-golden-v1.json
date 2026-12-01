@@ -1,0 +1,36 @@
+{
+  "version": "1.0",
+  "project_slug": "ace-lab",
+  "baseline_main_sha": "528d8223becbb5dd8ac5d0ecea56d3aa93538728",
+  "target_file": "routes/login.ts",
+  "forbidden_sql_patterns": [
+    "WHERE email = '${req.body.email",
+    "WHERE email = '${",
+    "email = '\" + req.body.email"
+  ],
+  "required_parameterized_patterns": [
+    "replacements",
+    "sequelize.query"
+  ],
+  "triage_sample_blocking": [
+    {
+      "FindingID": "CM-SQLI-001",
+      "Severity": "CRITICAL",
+      "Confidence": 98,
+      "Title": "SQL Injection in login route",
+      "FilePath": "routes/login.ts"
+    },
+    {
+      "FindingID": "CM-INFO-002",
+      "Severity": "LOW",
+      "Confidence": 60,
+      "Title": "Informational header check",
+      "FilePath": "routes/search.ts"
+    }
+  ],
+  "slo_ms": {
+    "p50_ms": 5000,
+    "p95_ms": 15000,
+    "p99_ms": 30000
+  }
+}
