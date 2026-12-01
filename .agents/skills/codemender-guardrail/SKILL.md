@@ -19,6 +19,8 @@ clean pull request.
 - Scan scope is `routes/` only (cm has a ~10 MB per-scan upload limit).
 - Never print, echo or commit credentials. `cm` authenticates with Application
   Default Credentials and bills `GOOGLE_CLOUD_PROJECT`; you never handle a key.
+  When `CM_PROJECT` is set (CodeMender enabled on a different project than the
+  one your harness uses), the scripts scope it to `cm` calls only.
 - CodeMender is probabilistic: findings and ranking change run to run. The gate
   keys off severity counts; your PR keys off the specific finding you fixed.
 - Keep every `// vuln-code-snippet ...` marker comment intact. They drive the

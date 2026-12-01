@@ -40,6 +40,11 @@ fi
 
 log() { printf '[codemender %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
+# CodeMender may bill / be enabled on a different project than the one the agent harness uses.
+# CM_PROJECT (if set) scopes GOOGLE_CLOUD_PROJECT to cm invocations only.
+CM_EFFECTIVE_PROJECT="${CM_PROJECT:-${GOOGLE_CLOUD_PROJECT:-}}"
+cmx() { GOOGLE_CLOUD_PROJECT="$CM_EFFECTIVE_PROJECT" command cm "$@"; }
+
 require_cm() {
   if ! command -v cm >/dev/null 2>&1; then
     if [ -x "$REPO_ROOT/lab/bin/cm-linux" ]; then
@@ -60,24 +65,24 @@ cmd_preflight() {
     echo "run_id=$CM_RUN_ID"
     echo "repo=$(git config --get remote.origin.url 2>/dev/null | sed -E 's#https://[^@]+@#https://#')"
     echo "branch=$(git rev-parse --abbrev-ref HEAD) head=$(git rev-parse --short HEAD)"
-    echo "cm=$(cm --version 2>&1 | head -1)"
-    echo "GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-<unset>}"
+    echo "cm=$(cmx --version 2>&1 | head -1)"
+    echo "GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-<unset>} cm_project=${CM_EFFECTIVE_PROJECT:-<unset>}"
     if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then echo "adc=GOOGLE_APPLICATION_CREDENTIALS file"
     elif curl -s -m 2 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email >/dev/null 2>&1; then
       echo "adc=gce-metadata ($(curl -s -m 2 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email))"
     else echo "adc=gcloud user ADC (or none)"; fi
     echo "----- cm init -----"
-    cm init -y 2>&1 || true
+    cmx init -y 2>&1 || true
     echo "----- cm init --verify -----"
-    cm init --verify 2>&1
+    cmx init --verify 2>&1
     echo "verify_exit=$?"
   } 2>&1 | tee "$out"
-  if [ -z "${GOOGLE_CLOUD_PROJECT:-}" ]; then
-    log "ERROR: GOOGLE_CLOUD_PROJECT is not set"; return 2
+  if [ -z "$CM_EFFECTIVE_PROJECT" ]; then
+    log "ERROR: neither CM_PROJECT nor GOOGLE_CLOUD_PROJECT is set"; return 2
   fi
   if grep -qiE 'activate|no codemender agent|agent not found' "$out"; then
-    log "ACTION NEEDED: one-time CodeMender activation for project $GOOGLE_CLOUD_PROJECT:"
-    log "https://console.cloud.google.com/agent-platform/agents/codemender/activate?location=global&project=$GOOGLE_CLOUD_PROJECT"
+    log "ACTION NEEDED: one-time CodeMender activation for project $CM_EFFECTIVE_PROJECT:"
+    log "https://console.cloud.google.com/agent-platform/agents/codemender/activate?location=global&project=$CM_EFFECTIVE_PROJECT"
     return 3
   fi
   grep -q '^verify_exit=0' "$out" || log "WARNING: cm init --verify reported problems (see $out)"
@@ -89,14 +94,14 @@ cmd_scan() {
   local path="${1:-$SCAN_PATH}"
   local t0=$SECONDS
   log "cm find $path -y (uploads $path to CodeMender; several minutes is normal)"
-  cm find "$path" -y 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
+  cmx find "$path" -y 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
   local find_rc=${PIPESTATUS[0]}
   log "cm find finished in $((SECONDS - t0))s (exit $find_rc)"
   if grep -qiE 'must be coordinated|allowlist' "$CM_RUN_DIR/find.cm.log"; then
-    log "ACTION NEEDED: project ${GOOGLE_CLOUD_PROJECT:-?} is not enabled for the CodeMender preview (StartSession refused)."
+    log "ACTION NEEDED: project ${CM_EFFECTIVE_PROJECT:-?} is not enabled for the CodeMender preview (StartSession refused)."
     log "Ask the PO to complete CodeMender onboarding/activation for this project, then re-run scan."
   fi
-  cm report -f json > "$CM_RUN_DIR/cm-security-report.json" 2> "$CM_RUN_DIR/cm-report.err" || true
+  cmx report -f json > "$CM_RUN_DIR/cm-security-report.json" 2> "$CM_RUN_DIR/cm-report.err" || true
   : > "$CM_RUN_DIR/triage.outputs"; : > "$CM_RUN_DIR/triage.md"
   GITHUB_OUTPUT="$CM_RUN_DIR/triage.outputs" GITHUB_STEP_SUMMARY="$CM_RUN_DIR/triage.md" CM_FIX_LIMIT=50 \
     python3 .github/scripts/cm_triage.py "$CM_RUN_DIR/cm-security-report.json" | tee "$CM_RUN_DIR/triage.txt"
@@ -162,7 +167,7 @@ cmd_fix() {
   for FID in "${ids[@]}"; do
     local t0=$SECONDS
     log "cm fix $FID -y --bypass-warning (with repo-invariant context)"
-    cm fix "$FID" -y --bypass-warning -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
+    cmx fix "$FID" -y --bypass-warning -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
     python3 .github/scripts/extract_cm_diff.py "$CM_RUN_DIR/fix-$FID.cm.log" > "$CM_RUN_DIR/fix-$FID.patch" || true
     if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
       git apply -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch"
