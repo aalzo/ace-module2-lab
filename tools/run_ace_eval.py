@@ -70,8 +70,12 @@ def check_login_sql_safety(login_src: str, golden: dict[str, Any]) -> dict[str, 
         if pat not in login_src:
             missing_required.append(pat)
 
-    # Also accept Sequelize ORM findOne({ where: ... }) as an equally safe parameterized query
+    # Also accept Sequelize driver-level prepared-statement binding (`bind: [...]` with `$1`/`$2`)
+    # or Sequelize ORM `findOne({ where: ... })` as equally safe parameterized queries
+    uses_sequelize_bind = bool(re.search(r"\bbind\s*:", login_src)) and ("$1" in login_src)
     uses_orm_findone = "UserModel.findOne(" in login_src or "models.User.findOne(" in login_src
+    if uses_sequelize_bind and "replacements" in missing_required:
+        missing_required = [m for m in missing_required if m != "replacements"]
     if uses_orm_findone and "replacements" in missing_required:
         missing_required = [m for m in missing_required if m not in ("replacements", "sequelize.query")]
 
@@ -80,6 +84,7 @@ def check_login_sql_safety(login_src: str, golden: dict[str, Any]) -> dict[str, 
         "passed": passed,
         "forbidden_matches": has_forbidden,
         "missing_required": missing_required,
+        "uses_sequelize_bind": uses_sequelize_bind,
         "uses_orm_findone": uses_orm_findone,
     }
 

@@ -31,6 +31,17 @@ models.sequelize.query(
 )
 """
 
+FIXED_LOGIN_BIND = """
+models.sequelize.query(
+  'SELECT * FROM Users WHERE email = $1 AND password = $2 AND deletedAt IS NULL',
+  {
+    bind: [req.body.email || '', security.hash(req.body.password || '')],
+    model: UserModel,
+    plain: true
+  }
+)
+"""
+
 MINIMAL_TRIAGE = """#!/usr/bin/env python3
 import json, os, sys
 raw = open(sys.argv[1]).read() if len(sys.argv) > 1 else ""
@@ -83,6 +94,13 @@ class AceEvalTests(unittest.TestCase):
         self.assertTrue(all(fixed_doc[k] for k in ("l1_passed", "l2_passed", "l3_passed", "l4_passed", "l5_passed")))
         self.assertEqual(fixed_doc["primary_metric_value"], 1.0)
         self.assertEqual(fixed_doc["secondary_metric_value"], 1.0)
+
+        bind_repo = self._make_repo(FIXED_LOGIN_BIND, include_claude_md=False)
+        bind_doc = run_ace_eval.evaluate_ace_repo(bind_repo, golden, source_sha="1c6408f", wave=1, skip_npm=True)
+        self.assertEqual(bind_doc["overall_status"], "pass")
+        self.assertTrue(all(bind_doc[k] for k in ("l1_passed", "l2_passed", "l3_passed", "l4_passed", "l5_passed")))
+        self.assertEqual(bind_doc["primary_metric_value"], 1.0)
+        self.assertEqual(bind_doc["secondary_metric_value"], 1.0)
 
 
 if __name__ == "__main__":
