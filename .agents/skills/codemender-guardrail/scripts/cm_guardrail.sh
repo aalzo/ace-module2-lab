@@ -42,8 +42,9 @@ log() { printf '[codemender %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
 # CodeMender may bill / be enabled on a different project than the one the agent harness uses.
 # CM_PROJECT (if set) scopes GOOGLE_CLOUD_PROJECT to cm invocations only.
-CM_EFFECTIVE_PROJECT="${CM_PROJECT:-${GOOGLE_CLOUD_PROJECT:-}}"
-cmx() { GOOGLE_CLOUD_PROJECT="$CM_EFFECTIVE_PROJECT" command cm "$@"; }
+# CM_GCP_PROJECT is the name the Hub's /usr/local/bin/cm wrapper reads; both are honoured and kept in sync.
+CM_EFFECTIVE_PROJECT="${CM_PROJECT:-${CM_GCP_PROJECT:-${GOOGLE_CLOUD_PROJECT:-}}}"
+cmx() { GOOGLE_CLOUD_PROJECT="$CM_EFFECTIVE_PROJECT" CM_GCP_PROJECT="$CM_EFFECTIVE_PROJECT" command cm "$@"; }
 
 require_cm() {
   if ! command -v cm >/dev/null 2>&1; then
