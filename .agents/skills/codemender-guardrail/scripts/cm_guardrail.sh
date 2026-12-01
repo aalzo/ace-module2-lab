@@ -16,6 +16,15 @@ cd "$REPO_ROOT" || exit 2
 SCAN_PATH="${SCAN_PATH:-routes}"
 CM_FIX_LIMIT="${CM_FIX_LIMIT:-1}"
 CM_FOCUS="${CM_FOCUS:-login}"
+CM_MODEL="${CM_MODEL:-gemini-4-argon}"          # frontier model for find/fix (server validates the list)
+CM_FIND_MODE="${CM_FIND_MODE:-quick}"           # quick | deep   (cm >= 0.23: deep = concurrent per-file audit)
+CM_FIND_DURATION="${CM_FIND_DURATION:-25m}"     # wall-clock cap for cm find (cm >= 0.23)
+CM_FIX_DURATION="${CM_FIX_DURATION:-20m}"       # wall-clock cap per cm fix (cm >= 0.23)
+# cm >= 0.23 runs agent commands in an OS sandbox (exebox) that needs namespaces a container does not grant.
+# Inside a Scion agent container the container itself is the isolation boundary, so default to --sandbox=false there.
+if [ -z "${CM_SANDBOX:-}" ]; then
+  if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -d /scion-volumes ]; then CM_SANDBOX=false; else CM_SANDBOX=true; fi
+fi
 CM_RUN_ID="${CM_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 if [ -z "${CM_RUN_DIR:-}" ]; then
   if [ -d /scion-volumes/scratchpad ] && [ -w /scion-volumes/scratchpad ]; then
@@ -59,8 +68,39 @@ require_cm() {
   fi
 }
 
+# Feature detection keeps the driver working with both the vendored cm 0.2.0 and cm >= 0.23.
+cm_caps() {
+  [ -n "${CM_CAPS_DONE:-}" ] && return 0
+  CM_HELP_ROOT="$(command cm --help 2>&1)"; CM_HELP_FIND="$(command cm find --help 2>&1)"; CM_HELP_FIX="$(command cm fix --help 2>&1)"
+  CM_CAPS_DONE=1
+}
+has() { grep -q -- "$2" <<<"$1"; }
+model_flags() {
+  cm_caps
+  [ -n "$CM_MODEL" ] || return 0
+  printf '%s\n' --model "$CM_MODEL"
+  if has "$CM_HELP_ROOT" '--force-model'; then printf '%s\n' --force-model; fi
+}
+sandbox_flags() {
+  cm_caps
+  if [ "$CM_SANDBOX" = false ] && has "$CM_HELP_ROOT" '--sandbox'; then printf '%s\n' --sandbox=false; fi
+}
+find_flags() {
+  cm_caps; model_flags; sandbox_flags
+  if [ "$CM_FIND_MODE" = quick ] && has "$CM_HELP_FIND" '--quick'; then printf '%s\n' --quick; fi
+  if [ "$CM_FIND_MODE" = deep ] && has "$CM_HELP_FIND" '--deep'; then printf '%s\n' --deep; fi
+  if has "$CM_HELP_FIND" '--duration'; then printf '%s\n' --duration "$CM_FIND_DURATION"; fi
+}
+fix_flags() {
+  cm_caps; model_flags; sandbox_flags
+  # --no-reset: never let cm reset the agent's working tree (it is already a clean branch off factory/main).
+  if has "$CM_HELP_FIX" '--no-reset'; then printf '%s\n' --no-reset; fi
+  if has "$CM_HELP_FIX" '--duration'; then printf '%s\n' --duration "$CM_FIX_DURATION"; fi
+}
+
 cmd_preflight() {
   require_cm
+  cm_caps
   local out="$CM_RUN_DIR/preflight.log"
   {
     echo "run_id=$CM_RUN_ID"
@@ -77,6 +117,12 @@ cmd_preflight() {
     echo "----- cm init --verify -----"
     cmx init --verify 2>&1
     echo "verify_exit=$?"
+    if has "$CM_HELP_ROOT" 'health'; then
+      echo "----- cm health -----"
+      cmx health 2>&1
+      echo "health_exit=$?"
+    fi
+    echo "model=$CM_MODEL find_mode=$CM_FIND_MODE sandbox=$CM_SANDBOX"
   } 2>&1 | tee "$out"
   if [ -z "$CM_EFFECTIVE_PROJECT" ]; then
     log "ERROR: neither CM_PROJECT nor GOOGLE_CLOUD_PROJECT is set"; return 2
@@ -94,8 +140,10 @@ cmd_scan() {
   require_cm
   local path="${1:-$SCAN_PATH}"
   local t0=$SECONDS
-  log "cm find $path -y (uploads $path to CodeMender; several minutes is normal)"
-  cmx find "$path" -y 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
+  cm_caps
+  mapfile -t FF < <(find_flags)
+  log "cm find $path -y ${FF[*]} (uploads $path to CodeMender; several minutes is normal)"
+  cmx find "$path" -y "${FF[@]}" 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
   local find_rc=${PIPESTATUS[0]}
   log "cm find finished in $((SECONDS - t0))s (exit $find_rc)"
   if grep -qiE 'must be coordinated|allowlist' "$CM_RUN_DIR/find.cm.log"; then
@@ -167,10 +215,15 @@ cmd_fix() {
   local rc=0
   for FID in "${ids[@]}"; do
     local t0=$SECONDS
-    log "cm fix $FID -y --bypass-warning (with repo-invariant context)"
-    cmx fix "$FID" -y --bypass-warning -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
+    mapfile -t XF < <(fix_flags)
+    log "cm fix $FID -y --bypass-warning ${XF[*]} (with repo-invariant context)"
+    cmx fix "$FID" -y --bypass-warning "${XF[@]}" -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
     python3 .github/scripts/extract_cm_diff.py "$CM_RUN_DIR/fix-$FID.cm.log" > "$CM_RUN_DIR/fix-$FID.patch" || true
-    if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
+    # cm 0.2.0 prints scan-path-relative diffs; cm >= 0.23 may print repo-root-relative ones. Try both.
+    if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
+      git apply -p1 "$CM_RUN_DIR/fix-$FID.patch"
+      log "applied extracted patch for $FID ($((SECONDS - t0))s)"
+    elif [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
       git apply -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch"
       log "applied extracted patch for $FID ($((SECONDS - t0))s)"
     elif [ -n "$(git status --porcelain -- "$SCAN_PATH")" ]; then

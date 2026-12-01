@@ -13,6 +13,14 @@ clean pull request.
 
 ## Ground rules
 
+- `cm` >= 0.23 is expected on the Hub (`cm health` checks credentials, endpoint
+  and agent authorization). The driver defaults to a frontier model
+  (`CM_MODEL=gemini-4-argon`), a quick scan (`CM_FIND_MODE=quick`; `deep` runs
+  the concurrent per-file audit), wall-clock caps (`--duration`), `--no-reset`
+  on fixes (cm must never reset your working tree), and `--sandbox=false` inside
+  a container (cm's OS sandbox cannot create namespaces there; the container is
+  the isolation boundary). It still works with the vendored cm 0.2.0.
+
 - Work only on a branch cut from `factory/main` named `factory/cm-fix-<issue-or-run>`.
   Never push to `main`, never push to `factory/main` directly, and never touch
   `codemender/auto-remediation` or PR #1 (they belong to the student lab).
