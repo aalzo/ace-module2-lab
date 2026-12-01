@@ -66,19 +66,32 @@ invariants. When `verify_fix.sh` fails, repair the branch yourself, then re-run 
    `// vuln-code-snippet` marker onto the equivalent line of the fixed code.
    A fixed vulnerable line keeps its `vuln-line <challenges>` marker.
 2. **RSN changed** (`rsn` FAIL): follow `.ai/skills/verify-rsn-fix/SKILL.md`.
-   Only the challenges whose snippet contains the remediated line may change.
-   Confirm the challenge's `*_correct.ts` codefix expresses the same fix
-   (parameterized query / safe API), then lock the new state with
-   `npm run rsn:update` and re-run `npm run rsn` until it reports
-   "All codefix files match the locked state". Any other challenge changing is a
-   regression - revert it.
+   With all markers preserved and only the `vuln-line` itself rewritten, RSN
+   normally stays green; a failure usually means a marker or a neutral/hidden
+   line moved. Fix that first. Only if the change to the snippet is intended,
+   confirm the challenge's `*_correct.ts` codefix expresses the same fix
+   (parameterized query / safe API), lock with `npm run rsn:update`, and re-run
+   `npm run rsn` until it reports "All codefix files match the locked state".
+   Any other challenge changing is a regression - revert it.
 3. **Exploit tests now fail** (targeted API tests): tests that assert an attack
    *succeeds* (for example "POST login with ... SQL injection attack" expecting
    200) are expected to flip. Rewrite each one to assert the attack is now
    rejected (401 / no token) and keep the test name explicit, for example
    `POST login rejects WHERE-clause disabling SQL injection attack`. Every other
    failing test is a regression - fix the code, not the test.
-4. **Lint** failures: fix style in the changed lines only.
+4. **Lint** failures: fix style in the changed lines only (for example an
+   import that the fix made unused).
+
+Notes on the verifier:
+
+- The first run in a fresh workspace bootstraps once: `npm install
+  --ignore-scripts`, `npm rebuild sqlite3`, the frontend build and
+  `npm run build:server` (the app's startup preconditions need them for the API
+  tests). Expect a few minutes; later runs take well under a minute.
+- Test checks compare against the base ref: a test that also fails on
+  `origin/factory/main` (for example the container-network dependent
+  `GET last login IP will be saved as remote IP ...`) is listed as pre-existing
+  and does not block. Only new failures block.
 
 If `cm fix` produced no usable diff, re-run `cm_guardrail.sh fix <FID>` once with
 extra context (`CM_FIX_CONTEXT_EXTRA="..."`). If it still fails, report the
