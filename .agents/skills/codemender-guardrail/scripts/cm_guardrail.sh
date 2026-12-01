@@ -158,6 +158,7 @@ cmd_scan() {
     python3 .github/scripts/cm_triage.py "$CM_RUN_DIR/cm-security-report.json" | tee "$CM_RUN_DIR/triage.txt"
   python3 - "$CM_RUN_DIR" "$CM_FOCUS" "$CM_FIX_LIMIT" "$((SECONDS - t0))" "$find_rc" <<'PY'
 import json, os, re, sys
+sys.dont_write_bytecode = True  # keep the repo clean (no .github/scripts/__pycache__)
 sys.path.insert(0, ".github/scripts")
 import cm_triage as t
 run, focus, limit, secs, find_rc = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
@@ -205,6 +206,53 @@ if out["gate"] == "ERROR":
 PY
 }
 
+# cm fix (>= 0.23) can swap the repo's .git entry for a symlink to its own scratch repo (/tmp/cm_git_*) and append
+# "CodeMender enforced ignores" to .gitignore, even with --no-reset. Snapshot both before each fix, restore after,
+# and record what changed, so later git commands and verify_fix.sh see the real repository (issue #6 follow-up).
+snapshot_repo_state() {  # $1 = finding id
+  local snap="$CM_RUN_DIR/.snap-$1"; rm -rf "$snap"; mkdir -p "$snap"
+  if [ -L .git ]; then echo symlink > "$snap/git.type"; readlink .git > "$snap/git.link"
+  elif [ -f .git ]; then echo file > "$snap/git.type"; cp .git "$snap/git.file"
+  else echo dir > "$snap/git.type"; fi
+  git rev-parse --absolute-git-dir > "$snap/git.dir"
+  [ -f .gitignore ] && cp .gitignore "$snap/gitignore"
+  git status --porcelain > "$snap/status.before"
+}
+restore_repo_state() {  # $1 = finding id; returns 9 if the repository cannot be restored safely
+  local snap="$CM_RUN_DIR/.snap-$1" fx="$CM_RUN_DIR/fix-$1.side-effects.txt" t
+  : > "$fx"; t="$(cat "$snap/git.type")"
+  case "$t" in
+    file)
+      if [ -L .git ] || [ ! -f .git ] || ! cmp -s .git "$snap/git.file"; then
+        echo "restored .git worktree link (cm left: $(ls -ld .git 2>&1 | awk '{print $1, $NF}'))" >> "$fx"
+        rm -rf .git && cp "$snap/git.file" .git
+      fi ;;
+    symlink)
+      if [ "$(readlink .git 2>/dev/null)" != "$(cat "$snap/git.link")" ]; then
+        echo "restored .git symlink (cm left: $(ls -ld .git 2>&1 | awk '{print $1, $NF}'))" >> "$fx"
+        rm -rf .git && ln -s "$(cat "$snap/git.link")" .git
+      fi ;;
+    dir)
+      if [ -L .git ] || [ ! -d .git ]; then
+        echo "FATAL: the .git directory was replaced by cm ($(ls -ld .git 2>&1)); not touching it - restore manually" >> "$fx"
+        cat "$fx"; return 9
+      fi ;;
+  esac
+  if [ "$(git rev-parse --absolute-git-dir 2>/dev/null)" != "$(cat "$snap/git.dir")" ]; then
+    echo "FATAL: git dir is $(git rev-parse --absolute-git-dir 2>&1), expected $(cat "$snap/git.dir")" >> "$fx"
+    cat "$fx"; return 9
+  fi
+  if [ -f "$snap/gitignore" ] && ! cmp -s .gitignore "$snap/gitignore"; then
+    diff -u "$snap/gitignore" .gitignore > "$CM_RUN_DIR/fix-$1.gitignore-side-effect.diff"
+    cp "$snap/gitignore" .gitignore
+    echo "reverted cm's .gitignore edit (fix-$1.gitignore-side-effect.diff)" >> "$fx"
+  fi
+  git status --porcelain | grep -v -F -x -f "$snap/status.before" | grep -v -E "^.. ${SCAN_PATH}/" \
+    | sed 's/^/changed outside scan path (review before staging): /' >> "$fx" || true
+  [ -s "$fx" ] && { log "cm side effects for $1:"; sed 's/^/    /' "$fx"; }
+  return 0
+}
+
 cmd_fix() {
   require_cm
   local ids=("$@")
@@ -219,7 +267,9 @@ cmd_fix() {
     local t0=$SECONDS
     mapfile -t XF < <(fix_flags)
     log "cm fix $FID -y --bypass-warning ${XF[*]} (with repo-invariant context)"
+    snapshot_repo_state "$FID"
     cmx --bypass-warning fix "$FID" -y "${XF[@]}" -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
+    restore_repo_state "$FID" || { log "ERROR: repository state unsafe after cm fix $FID - stopping"; return 9; }
     python3 .github/scripts/extract_cm_diff.py "$CM_RUN_DIR/fix-$FID.cm.log" > "$CM_RUN_DIR/fix-$FID.patch" || true
     # cm 0.2.0 prints scan-path-relative diffs; cm >= 0.23 may print repo-root-relative ones. Try both.
     if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then

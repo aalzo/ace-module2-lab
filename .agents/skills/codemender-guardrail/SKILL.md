@@ -119,8 +119,14 @@ a security fix from scratch without saying so in the PR.
 `bash .agents/skills/codemender-guardrail/tests/test_gate_fail_closed.sh` runs the
 gate against a fake `cm` (no network): complete scans give BLOCK/PASS, while
 truncated (exit 50, even when cm prints "No vulnerabilities found!"), refused,
-malformed or empty scans give `gate=ERROR` (exit 4). Run it after any change to
-the scripts.
+malformed or empty scans give `gate=ERROR` (exit 4).
+`bash .agents/skills/codemender-guardrail/tests/test_repo_safety.sh` proves the
+driver undoes cm's side effects (a `.git` swapped for a scratch-repo symlink, an
+appended `.gitignore`) while keeping the real fix, and that `verify_fix.sh` fails
+closed on an empty diff or a hijacked `.git`. Run both after any script change.
+
+If `fix-<FID>.side-effects.txt` lists "changed outside scan path", review those
+files before staging; stage only the paths in your scope.
 
 ## Hand-off and pull request
 

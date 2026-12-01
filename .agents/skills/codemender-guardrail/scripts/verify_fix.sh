@@ -29,6 +29,23 @@ mkdir -p "$CM_RUN_DIR/verify"
 V="$CM_RUN_DIR/verify"
 declare -A RES
 
+mapfile -t CHANGED < <(git diff --name-only "$BASE" -- | sort -u | sed '/^$/d')
+mapfile -t CHANGED_TS < <(printf '%s\n' "${CHANGED[@]}" | grep -E '\.ts$' | while read -r f; do [ -f "$f" ] && echo "$f"; done)
+printf '%s\n' "${CHANGED[@]}" > "$V/changed-files.txt"
+
+# Fail closed on a vacuous run: no diff against the base (or .git hijacked by a tool) proves nothing about a fix.
+fail_early() {
+  echo "[verify] FAIL: $1"
+  python3 -c 'import json,sys,os; run=os.path.dirname(sys.argv[1]); json.dump({"verdict":"FAIL","reason":sys.argv[2],"base":sys.argv[3],"checks":{}},open(os.path.join(run,"verify.json"),"w"),indent=2); open(os.path.join(run,"verify.md"),"w").write("## Verification: **FAIL**\n\n"+sys.argv[2]+"\n")' "$V" "$1" "$BASE"
+  exit 1
+}
+if [ -L .git ] || git rev-parse --absolute-git-dir 2>/dev/null | grep -q '^/tmp/cm_git'; then
+  fail_early ".git points at a tool scratch repository ($(ls -ld .git | awk '{print $NF}')) - restore the real .git first"
+fi
+if [ ${#CHANGED[@]} -eq 0 ] && [ "${VERIFY_ALLOW_EMPTY:-0}" != 1 ]; then
+  fail_early "no changes versus $BASE - nothing to verify (set VERIFY_ALLOW_EMPTY=1 for a baseline run)"
+fi
+
 if [ ! -d node_modules ]; then
   echo "[verify] node_modules missing - running npm install --ignore-scripts (server-side deps only)"
   npm install --ignore-scripts --no-audit --no-fund > "$V/npm-install.log" 2>&1 || true
@@ -90,9 +107,6 @@ node_tests() {
     "$([ -s "$V/$name.base-failed.txt" ] && echo " [pre-existing on base: $(wc -l < "$V/$name.base-failed.txt")]")"
 }
 
-mapfile -t CHANGED < <(git diff --name-only "$BASE" -- | sort -u)
-mapfile -t CHANGED_TS < <(printf '%s\n' "${CHANGED[@]}" | grep -E '\.ts$' | while read -r f; do [ -f "$f" ] && echo "$f"; done)
-printf '%s\n' "${CHANGED[@]}" > "$V/changed-files.txt"
 
 run_check() {  # name, timeout-seconds, command...
   local name="$1" to="$2"; shift 2
