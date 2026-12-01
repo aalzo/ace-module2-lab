@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -33,6 +34,12 @@ def main() -> int:
         return 2
     tri = json.load(open(os.path.join(run, "triage.json"))) if os.path.exists(os.path.join(run, "triage.json")) else {}
     ver = json.load(open(os.path.join(run, "verify.json"))) if os.path.exists(os.path.join(run, "verify.json")) else {}
+    root = sh("git", "rev-parse", "--show-toplevel") or os.getcwd()
+    for f in tri.get("findings", []):  # older triage files may carry absolute paths
+        p = f.get("file") or ""
+        if os.path.isabs(p):
+            r = os.path.relpath(p, root)
+            f["file"] = r if not r.startswith("..") else re.sub(r"^.*?/(routes/)", r"\1", p)
     sel = set(tri.get("selected") or [])
     fixed = [f for f in tri.get("findings", []) if f.get("id") in sel]
     counts = tri.get("counts", {})

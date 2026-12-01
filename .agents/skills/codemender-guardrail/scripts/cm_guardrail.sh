@@ -175,6 +175,12 @@ def conf(f):
     try: return int(t._get(f, "Confidence", "confidence", default=0) or 0)
     except (TypeError, ValueError): return 0
 blocking = [f for f in findings if t.severity_of(f) in t.BLOCKING]
+ROOT = os.getcwd()
+def rel(p):  # cm >= 0.23 reports absolute paths; keep evidence repo-relative
+    if p and os.path.isabs(p):
+        r = os.path.relpath(p, ROOT)
+        return r if not r.startswith("..") else re.sub(r"^.*?/(%s/)" % re.escape(os.environ.get("SCAN_PATH", "routes")), r"\1", p)
+    return p
 rx = re.compile(focus, re.I) if focus else None
 def key(f):
     hit = 1 if rx and (rx.search(g(f, "FilePath", "file_path", "file")) or rx.search(g(f, "Title", "title"))) else 0
@@ -191,7 +197,7 @@ out = {
     "gate": "ERROR" if (find_rc != 0 or not report_ok) else ("BLOCK" if blocking else "PASS"), "focus": focus,
     "find_exit": find_rc, "report_ok": report_ok,
     "findings": [{"id": g(f, "FindingID", "finding_id", "id"), "severity": t.severity_of(f),
-                  "title": g(f, "Title", "title"), "file": g(f, "FilePath", "file_path", "file"),
+                  "title": g(f, "Title", "title"), "file": rel(g(f, "FilePath", "file_path", "file")),
                   "confidence": conf(f)} for f in sorted(findings, key=lambda f: (t.RANK.get(t.severity_of(f), 0), conf(f)), reverse=True)],
     "selected": [g(f, "FindingID", "finding_id", "id") for f in sel if blocking],
 }
