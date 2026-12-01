@@ -1,6 +1,6 @@
 # AI Agent Guidelines for OWASP Juice Shop
 
-This document is the **primary authoritative source** of context for all AI assistants (Claude, GitHub Copilot, Codeium, Continue.dev, Junie, etc.) contributing to OWASP Juice Shop. It provides comprehensive guidelines to maintain code quality, security, and adherence to project standards.
+This document is the **primary authoritative source** of context for all AI assistants (Antigravity, GitHub Copilot, Codeium, Continue.dev, Junie, etc.) contributing to OWASP Juice Shop. It provides comprehensive guidelines to maintain code quality, security, and adherence to project standards.
 
 ## Project Overview
 
@@ -208,9 +208,16 @@ npm run rsn
 - [verify-challenge skill](./.ai/skills/verify-challenge/SKILL.md): Instructions for verifying new challenges fulfill all project requirements and metadata
 - [verify-rsn-fix skill](./.ai/skills/verify-rsn-fix/SKILL.md): Instructions for identifying and fixing broken RSN caused by code changes
 
+## Factory Branch (`factory/main`)
+
+This branch is the software-factory build trunk for the CodeMender CI/CD guardrail demo; `main` stays the pristine, intentionally vulnerable student lab template.
+
+- Factory rules: [.agents/rules/factory-branch.md](./.agents/rules/factory-branch.md)
+- [codemender-guardrail skill](./.agents/skills/codemender-guardrail/SKILL.md): Scan `routes/` with the CodeMender `cm` CLI, triage HIGH/CRITICAL findings, generate and verify a fix (RSN, lint, tests), get a cross-family review, and open a remediation PR against `factory/main`.
+
 ## Verification of Agent Context
 
-To verify that an AI agent (like GitHub Copilot or Claude) is correctly using this context, you can use the following test prompts:
+To verify that an AI agent (like GitHub Copilot or Antigravity) is correctly using this context, you can use the following test prompts:
 
 1. **Check Primary Guidelines**: "What are the security constraints for developing new challenges in this project? Refer to the primary agent guidelines."
    - *Expected Result*: The agent should summarize constraints from the "Important Constraints" section of this file.

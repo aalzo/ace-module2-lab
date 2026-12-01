@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# CodeMender guardrail driver for the `codemender` specialist.
+#
+#   cm_guardrail.sh preflight          cm version + ADC/project + cm init (--verify)
+#   cm_guardrail.sh scan [path]        cm find -> cm report -f json -> cm_triage.py
+#   cm_guardrail.sh fix [FID...]       cm fix -> extract_cm_diff.py -> git apply
+#   cm_guardrail.sh all                preflight + scan + fix
+#
+# Evidence goes to $CM_RUN_DIR (outside the repo). Mirrors the steps of
+# .github/workflows/codemender-pipeline.yml so CI and the agent behave alike.
+set -uo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$REPO_ROOT" || exit 2
+
+SCAN_PATH="${SCAN_PATH:-routes}"
+CM_FIX_LIMIT="${CM_FIX_LIMIT:-1}"
+CM_FOCUS="${CM_FOCUS:-login}"
+CM_RUN_ID="${CM_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
+if [ -z "${CM_RUN_DIR:-}" ]; then
+  if [ -d /scion-volumes/scratchpad ] && [ -w /scion-volumes/scratchpad ]; then
+    CM_RUN_DIR="/scion-volumes/scratchpad/codemender/$CM_RUN_ID"
+  else
+    CM_RUN_DIR="$HOME/.codemender-runs/$CM_RUN_ID"
+  fi
+fi
+mkdir -p "$CM_RUN_DIR"
+export CM_RUN_DIR CM_RUN_ID SCAN_PATH
+
+CM_FIX_CONTEXT_DEFAULT="This repository is OWASP Juice Shop on a hardened factory branch. Make the minimal, \
+security-correct fix for this finding only. Preserve every '// vuln-code-snippet ...' marker comment exactly \
+(start, end, vuln-line, neutral-line, hide-line, hide-start, hide-end) and keep each marker on the equivalent \
+line of the fixed code. Keep challenge-tracking calls (challengeUtils.solveIf, verifyPreLoginChallenges, \
+verifyPostLoginChallenges) and existing behaviour for legitimate input. Prefer parameterized queries \
+(Sequelize replacements or bind parameters) over removing functionality. Do not modify other files."
+CM_FIX_CONTEXT="${CM_FIX_CONTEXT:-$CM_FIX_CONTEXT_DEFAULT}"
+if [ -n "${CM_FIX_CONTEXT_EXTRA:-}" ]; then
+  CM_FIX_CONTEXT="$CM_FIX_CONTEXT $CM_FIX_CONTEXT_EXTRA"
+fi
+
+log() { printf '[codemender %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+require_cm() {
+  if ! command -v cm >/dev/null 2>&1; then
+    if [ -x "$REPO_ROOT/lab/bin/cm-linux" ]; then
+      mkdir -p "$HOME/.local/bin"
+      install -m 0755 "$REPO_ROOT/lab/bin/cm-linux" "$HOME/.local/bin/cm"
+      export PATH="$HOME/.local/bin:$PATH"
+      log "installed vendored lab/bin/cm-linux as ~/.local/bin/cm"
+    else
+      log "ERROR: cm not on PATH and lab/bin/cm-linux missing"; exit 2
+    fi
+  fi
+}
+
+cmd_preflight() {
+  require_cm
+  local out="$CM_RUN_DIR/preflight.log"
+  {
+    echo "run_id=$CM_RUN_ID"
+    echo "repo=$(git config --get remote.origin.url 2>/dev/null | sed -E 's#https://[^@]+@#https://#')"
+    echo "branch=$(git rev-parse --abbrev-ref HEAD) head=$(git rev-parse --short HEAD)"
+    echo "cm=$(cm --version 2>&1 | head -1)"
+    echo "GOOGLE_CLOUD_PROJECT=${GOOGLE_CLOUD_PROJECT:-<unset>}"
+    if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then echo "adc=GOOGLE_APPLICATION_CREDENTIALS file"
+    elif curl -s -m 2 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email >/dev/null 2>&1; then
+      echo "adc=gce-metadata ($(curl -s -m 2 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email))"
+    else echo "adc=gcloud user ADC (or none)"; fi
+    echo "----- cm init -----"
+    cm init -y 2>&1 || true
+    echo "----- cm init --verify -----"
+    cm init --verify 2>&1
+    echo "verify_exit=$?"
+  } 2>&1 | tee "$out"
+  if [ -z "${GOOGLE_CLOUD_PROJECT:-}" ]; then
+    log "ERROR: GOOGLE_CLOUD_PROJECT is not set"; return 2
+  fi
+  if grep -qiE 'activate|no codemender agent|agent not found' "$out"; then
+    log "ACTION NEEDED: one-time CodeMender activation for project $GOOGLE_CLOUD_PROJECT:"
+    log "https://console.cloud.google.com/agent-platform/agents/codemender/activate?location=global&project=$GOOGLE_CLOUD_PROJECT"
+    return 3
+  fi
+  grep -q '^verify_exit=0' "$out" || log "WARNING: cm init --verify reported problems (see $out)"
+  return 0
+}
+
+cmd_scan() {
+  require_cm
+  local path="${1:-$SCAN_PATH}"
+  local t0=$SECONDS
+  log "cm find $path -y (uploads $path to CodeMender; several minutes is normal)"
+  cm find "$path" -y 2>&1 | tee "$CM_RUN_DIR/find.cm.log"
+  log "cm find finished in $((SECONDS - t0))s"
+  cm report -f json > "$CM_RUN_DIR/cm-security-report.json" 2> "$CM_RUN_DIR/cm-report.err" || true
+  : > "$CM_RUN_DIR/triage.outputs"; : > "$CM_RUN_DIR/triage.md"
+  GITHUB_OUTPUT="$CM_RUN_DIR/triage.outputs" GITHUB_STEP_SUMMARY="$CM_RUN_DIR/triage.md" CM_FIX_LIMIT=50 \
+    python3 .github/scripts/cm_triage.py "$CM_RUN_DIR/cm-security-report.json" | tee "$CM_RUN_DIR/triage.txt"
+  python3 - "$CM_RUN_DIR" "$CM_FOCUS" "$CM_FIX_LIMIT" "$((SECONDS - t0))" <<'PY'
+import json, os, re, sys
+sys.path.insert(0, ".github/scripts")
+import cm_triage as t
+run, focus, limit, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+raw = open(os.path.join(run, "cm-security-report.json"), encoding="utf-8", errors="replace").read()
+findings = t.extract_findings(raw)
+def g(f, *k): return str(t._get(f, *k, default=""))
+def conf(f):
+    try: return int(t._get(f, "Confidence", "confidence", default=0) or 0)
+    except (TypeError, ValueError): return 0
+blocking = [f for f in findings if t.severity_of(f) in t.BLOCKING]
+rx = re.compile(focus, re.I) if focus else None
+def key(f):
+    hit = 1 if rx and (rx.search(g(f, "FilePath", "file_path", "file")) or rx.search(g(f, "Title", "title"))) else 0
+    return (hit, t.RANK.get(t.severity_of(f), 0), conf(f))
+blocking.sort(key=key, reverse=True)
+sel = blocking[:max(1, limit)]
+counts = {}
+for f in findings:
+    counts[t.severity_of(f) or "OTHER"] = counts.get(t.severity_of(f) or "OTHER", 0) + 1
+out = {
+    "run_id": os.environ.get("CM_RUN_ID"), "scan_path": os.environ.get("SCAN_PATH"), "scan_seconds": secs,
+    "total": len(findings), "counts": counts,
+    "high_critical": sum(1 for f in findings if t.severity_of(f) in t.BLOCKING),
+    "gate": "BLOCK" if blocking else "PASS", "focus": focus,
+    "findings": [{"id": g(f, "FindingID", "finding_id", "id"), "severity": t.severity_of(f),
+                  "title": g(f, "Title", "title"), "file": g(f, "FilePath", "file_path", "file"),
+                  "confidence": conf(f)} for f in sorted(findings, key=lambda f: (t.RANK.get(t.severity_of(f), 0), conf(f)), reverse=True)],
+    "selected": [g(f, "FindingID", "finding_id", "id") for f in sel if blocking],
+}
+json.dump(out, open(os.path.join(run, "triage.json"), "w"), indent=2)
+open(os.path.join(run, "gate.txt"), "w").write(out["gate"] + "\n")
+print(f"gate={out['gate']} total={out['total']} high_critical={out['high_critical']} selected={' '.join(out['selected']) or '(none)'}")
+for f in out["findings"][:10]:
+    print(f"  {f['severity']:<8} {f['file']:<28} {f['id'][:12]}  {f['title'][:70]}")
+PY
+}
+
+cmd_fix() {
+  require_cm
+  local ids=("$@")
+  if [ ${#ids[@]} -eq 0 ]; then
+    [ -f "$CM_RUN_DIR/triage.json" ] || { log "ERROR: no triage.json in $CM_RUN_DIR (run scan first)"; return 2; }
+    mapfile -t ids < <(python3 -c 'import json,sys;[print(i) for i in json.load(open(sys.argv[1]))["selected"] if i]' "$CM_RUN_DIR/triage.json")
+  fi
+  [ ${#ids[@]} -gt 0 ] || { log "no blocking findings selected - nothing to fix"; return 0; }
+  printf '%s\n' "$CM_FIX_CONTEXT" > "$CM_RUN_DIR/fix-context.txt"
+  local rc=0
+  for FID in "${ids[@]}"; do
+    local t0=$SECONDS
+    log "cm fix $FID -y --bypass-warning (with repo-invariant context)"
+    cm fix "$FID" -y --bypass-warning -c "$CM_FIX_CONTEXT" 2>&1 | tee "$CM_RUN_DIR/fix-$FID.cm.log" || true
+    python3 .github/scripts/extract_cm_diff.py "$CM_RUN_DIR/fix-$FID.cm.log" > "$CM_RUN_DIR/fix-$FID.patch" || true
+    if [ -s "$CM_RUN_DIR/fix-$FID.patch" ] && git apply --check -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch" 2>/dev/null; then
+      git apply -p1 --directory="$SCAN_PATH" "$CM_RUN_DIR/fix-$FID.patch"
+      log "applied extracted patch for $FID ($((SECONDS - t0))s)"
+    elif [ -n "$(git status --porcelain -- "$SCAN_PATH")" ]; then
+      log "cm wrote the change directly for $FID ($((SECONDS - t0))s)"
+      git diff -- "$SCAN_PATH" > "$CM_RUN_DIR/fix-$FID.patch"
+    else
+      log "WARNING: no usable diff for $FID"; rc=1
+    fi
+  done
+  git status --porcelain -- "$SCAN_PATH" | tee "$CM_RUN_DIR/fix-status.txt"
+  git diff -- "$SCAN_PATH" > "$CM_RUN_DIR/fix-combined.diff"
+  return $rc
+}
+
+case "${1:-}" in
+  preflight) shift; cmd_preflight "$@" ;;
+  scan) shift; cmd_scan "$@" ;;
+  fix) shift; cmd_fix "$@" ;;
+  all) shift; cmd_preflight && cmd_scan && cmd_fix ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
+esac
+rc=$?
+log "evidence: $CM_RUN_DIR"
+exit $rc
